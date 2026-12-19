@@ -1,0 +1,269 @@
+#librerias instaladas y datos basicos del juego
+
+import pgzrun
+import requests
+import json
+import os
+from pygame import Rect
+
+WIDTH = 800
+HEIGHT = 800
+
+# ---------- Escenas ----------
+# 0 = menú, 1 = juego, 2 = selección de archivo de guardado
+escena = 0
+
+# ---------- Menú ----------
+caja_nombre = Rect(250, 380, 300, 50)       # caja "insert name"
+boton_inicio = Rect(300, 480, 200, 60)      # botón "start game"
+nombre = ""
+caja_activa = False
+MAX_CARACTERES = 15
+
+# ---------- Selección de archivo (slots) ----------
+NUM_SLOTS = 3
+slots_rect = [Rect(150, 250 + i * 120, 500, 90) for i in range(NUM_SLOTS)]
+borrar_rect = [Rect(660, 250 + i * 120 + 25, 40, 40) for i in range(NUM_SLOTS)]
+boton_volver = Rect(300, 640, 200, 60)
+info_slots = {}          # {1: {...datos...} o None, 2: ..., 3: ...}
+slot_actual = None       # slot en el que se está jugando
+
+# ---------- Aviso temporal ----------
+mensaje = ""
+mensaje_tiempo = 0
+
+
+def mostrar_mensaje(texto):
+    global mensaje, mensaje_tiempo
+    mensaje = texto
+    mensaje_tiempo = 120   # ~2 segundos
+
+
+# ---------- Guardado ----------
+def ruta_slot(n):
+    return f"partida{n}.json"
+
+
+def leer_slot(n):
+    """Devuelve los datos del slot o None si está vacío o dañado."""
+    if not os.path.exists(ruta_slot(n)):
+        return None
+    try:
+        with open(ruta_slot(n), "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print("No se pudo leer el slot", n, ":", e)
+        return None
+
+
+def actualizar_slots():
+    for n in range(1, NUM_SLOTS + 1):
+        info_slots[n] = leer_slot(n)
+
+
+def guardar_partida():
+    if slot_actual is None:
+        return
+    datos = {
+        "nombre": nombre,
+        # Aquí puedes agregar más: vida, nivel, posición, inventario...
+    }
+    try:
+        with open(ruta_slot(slot_actual), "w", encoding="utf-8") as f:
+            json.dump(datos, f, ensure_ascii=False, indent=4)
+        actualizar_slots()
+        mostrar_mensaje(f"Partida guardada en el archivo {slot_actual}")
+    except Exception as e:
+        print("No se pudo guardar:", e)
+        mostrar_mensaje("Error al guardar")
+
+
+def borrar_slot(n):
+    try:
+        os.remove(ruta_slot(n))
+        actualizar_slots()
+        mostrar_mensaje(f"Archivo {n} borrado")
+    except Exception as e:
+        print("No se pudo borrar:", e)
+
+
+def elegir_slot(n):
+    """Carga el slot si tiene datos; si está vacío, empieza partida nueva."""
+    global escena, nombre, slot_actual
+    slot_actual = n
+    datos = info_slots.get(n)
+    if datos:
+        nombre = datos.get("nombre", "Jugador")
+    else:
+        if nombre == "":
+            nombre = "Jugador"
+        guardar_partida()          # crea el archivo con la partida nueva
+    escena = 1
+
+
+# ---------- Clima y hora (API Open-Meteo) ----------
+clima = {"temp": "--", "estado": "Cargando...", "hora": "--:--", "fase": "dia"}
+
+
+def traducir_codigo(codigo):
+    if codigo == 0:
+        return "Despejado"
+    elif codigo in (1, 2, 3):
+        return "Nublado"
+    elif codigo in (45, 48):
+        return "Niebla"
+    elif codigo in (51, 53, 55, 61, 63, 65, 80, 81, 82):
+        return "Lluvia"
+    elif codigo in (71, 73, 75, 77):
+        return "Nieve"
+    elif codigo in (95, 96, 99):
+        return "Tormenta"
+    return "Desconocido"
+
+
+def actualizar_clima():
+    try:
+        url = "https://api.open-meteo.com/v1/forecast"
+        params = {
+            "latitude": 18.92,
+            "longitude": -99.23,
+            "current_weather": True,
+            "timezone": "auto"
+        }
+        datos = requests.get(url, params=params, timeout=5).json()
+        actual = datos["current_weather"]
+
+        clima["temp"] = actual["temperature"]
+        clima["estado"] = traducir_codigo(actual["weathercode"])
+        clima["hora"] = actual["time"][11:16]
+        clima["fase"] = "dia" if actual["is_day"] == 1 else "noche"
+    except Exception as e:
+        print("No se pudo obtener el clima:", e)
+        clima["estado"] = "Sin conexión"
+
+
+# Contador: 60 frames por segundo * 600 segundos = cada 10 minutos
+contador = 0
+INTERVALO = 60 * 600
+
+
+def update():
+    global contador, mensaje_tiempo
+    if contador == 0:
+        actualizar_clima()
+        actualizar_slots()
+    contador += 1
+    if contador >= INTERVALO:
+        contador = 0
+
+    if mensaje_tiempo > 0:
+        mensaje_tiempo -= 1
+
+
+# ---------- Dibujo ----------
+def draw_menu():
+    screen.fill((20, 20, 50))
+    screen.draw.text("MI RPG", center=(WIDTH // 2, 200), fontsize=100, color="gold")
+
+    # Caja para escribir el nombre
+    screen.draw.text("insert name", center=(WIDTH // 2, 355), fontsize=30, color="white")
+    screen.draw.filled_rect(caja_nombre, "white")
+    screen.draw.rect(caja_nombre, "deepskyblue" if caja_activa else "gray")
+    screen.draw.text(nombre, midleft=(caja_nombre.x + 10, caja_nombre.centery),
+                     fontsize=32, color="black")
+
+    # Botón start game
+    screen.draw.filled_rect(boton_inicio, "green")
+    screen.draw.rect(boton_inicio, "white")
+    screen.draw.text("start game", center=boton_inicio.center, fontsize=36, color="white")
+
+
+def draw_seleccion():
+    screen.fill((20, 20, 50))
+    screen.draw.text("ELIGE TU ARCHIVO", center=(WIDTH // 2, 150), fontsize=70, color="gold")
+
+    for i in range(NUM_SLOTS):
+        n = i + 1
+        datos = info_slots.get(n)
+        rect = slots_rect[i]
+
+        screen.draw.filled_rect(rect, (50, 50, 100))
+        screen.draw.rect(rect, "white")
+
+        if datos:
+            texto = f"Archivo {n} - {datos.get('nombre', 'Jugador')}"
+            screen.draw.text(texto, midleft=(rect.x + 20, rect.centery),
+                             fontsize=36, color="white")
+            # Botón borrar
+            screen.draw.filled_rect(borrar_rect[i], "red")
+            screen.draw.text("X", center=borrar_rect[i].center, fontsize=32, color="white")
+        else:
+            screen.draw.text(f"Archivo {n} - Vacío (partida nueva)",
+                             midleft=(rect.x + 20, rect.centery),
+                             fontsize=36, color="gray")
+
+    screen.draw.filled_rect(boton_volver, "gray")
+    screen.draw.rect(boton_volver, "white")
+    screen.draw.text("volver", center=boton_volver.center, fontsize=36, color="white")
+
+
+def draw_juego():
+    screen.fill((30, 30, 70) if clima["fase"] == "noche" else (120, 190, 255))
+    screen.draw.text(f"Jugador: {nombre}", topleft=(20, 20), fontsize=32, color="white")
+    screen.draw.text(f"Hora: {clima['hora']}", topleft=(20, 60), fontsize=32, color="white")
+    screen.draw.text(f"Clima: {clima['estado']}", topleft=(20, 100), fontsize=32, color="white")
+    screen.draw.text(f"Temp: {clima['temp']} °C", topleft=(20, 140), fontsize=32, color="white")
+    screen.draw.text("G = guardar partida", bottomleft=(20, HEIGHT - 20),
+                     fontsize=26, color="white")
+
+
+def draw():
+    if escena == 0:
+        draw_menu()
+    elif escena == 2:
+        draw_seleccion()
+    elif escena == 1:
+        draw_juego()
+
+    # Aviso temporal (guardado, errores...)
+    if mensaje_tiempo > 0:
+        screen.draw.text(mensaje, midtop=(WIDTH // 2, 20), fontsize=36, color="yellow")
+
+
+# ---------- Controles ----------
+def on_mouse_down(pos):
+    global escena, caja_activa
+    if escena == 0:
+        caja_activa = caja_nombre.collidepoint(pos)
+        if boton_inicio.collidepoint(pos):
+            actualizar_slots()
+            escena = 2
+
+    elif escena == 2:
+        if boton_volver.collidepoint(pos):
+            escena = 0
+            return
+        for i in range(NUM_SLOTS):
+            n = i + 1
+            # Botón borrar (solo si el slot tiene datos)
+            if info_slots.get(n) and borrar_rect[i].collidepoint(pos):
+                borrar_slot(n)
+                return
+            if slots_rect[i].collidepoint(pos):
+                elegir_slot(n)
+                return
+
+
+def on_key_down(key, mod, unicode):
+    global nombre
+    if escena == 0 and caja_activa:
+        if key == keys.BACKSPACE:
+            nombre = nombre[:-1]
+        elif unicode and unicode.isprintable() and len(nombre) < MAX_CARACTERES:
+            nombre += unicode
+    elif escena == 1:
+        if key == keys.G:
+            guardar_partida()
+
+
+pgzrun.go()
